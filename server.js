@@ -1,326 +1,208 @@
-// LSR CSAS Admissions Portal — ONE FILE (copy-paste & run)
-// --------------------------------------------------------
-// How to run:
-//   1) Save this file as server.js
-//   2) npm i express bcryptjs jsonwebtoken body-parser cors
-//   3) node server.js
-//   4) Open http://localhost:5000
-
 const express = require("express");
-const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
 const bodyParser = require("body-parser");
 const cors = require("cors");
+const PDFDocument = require("pdfkit"); // for PDF generation
 
 const app = express();
+const PORT = process.env.PORT || 5000;
+
 app.use(cors());
 app.use(bodyParser.json());
+app.use(express.urlencoded({ extended: true }));
 
-// ================= DATABASE (in-memory) =================
-// Preloaded with the exact details you provided
-const students = [
+// Demo users
+const users = [
   {
-    regNo: "253511135831",            // CSAS Application No
+    role: "student",
+    appNo: "253511135831",
+    password: "Siddhi@07",
     name: "Siddhi Singh",
-    program: "BA Political Science",
-    college: "Lady Shri Ram College for Women",
-    round: "Round 1",
-    allotmentCategory: "UR",
-    admissionStatus: "Allotted",       // Allotted / Confirmed / Withdrawn
-    status: "Pending",                 // For admin approval workflow
-
-    // Payment Info (as provided)
+    course: "B.A. Political Science",
+    admissionDate: "31/07/2025",
     payment: {
       status: "Successful",
       date: "31/07/2025",
       time: "04:35 PM",
       mode: "UPI",
       transactionId: "556113929872",
-      amountPaid: 20400,               // ₹20,400
-      totalAmount: 64200               // Total for 6 semesters
-    },
-
-    passwordHash: bcrypt.hashSync("Siddhi@07", 10)
-  }
-];
-
-const admins = [
-  { username: "admin1", passwordHash: bcrypt.hashSync("adminpass", 10) }
-];
-
-const JWT_SECRET = "secretKey"; // change for production
-
-// ================= AUTH =================
-app.post("/api/login", (req, res) => {
-  const { regNo, password, role } = req.body || {};
-
-  if (role === "student") {
-    const student = students.find((s) => s.regNo === String(regNo));
-    if (!student) return res.status(400).json({ msg: "Student not found" });
-    const isMatch = bcrypt.compareSync(password || "", student.passwordHash);
-    if (!isMatch) return res.status(400).json({ msg: "Invalid password" });
-    const token = jwt.sign({ regNo: student.regNo, role: "student" }, JWT_SECRET, { expiresIn: "2h" });
-    return res.json({ token });
-  }
-
-  if (role === "admin") {
-    const admin = admins.find((a) => a.username === String(regNo));
-    if (!admin) return res.status(400).json({ msg: "Admin not found" });
-    const isMatch = bcrypt.compareSync(password || "", admin.passwordHash);
-    if (!isMatch) return res.status(400).json({ msg: "Invalid password" });
-    const token = jwt.sign({ username: regNo, role: "admin" }, JWT_SECRET, { expiresIn: "2h" });
-    return res.json({ token });
-  }
-
-  return res.status(400).json({ msg: "Invalid role" });
-});
-
-function auth(req, res, next) {
-  const token = req.headers["authorization"];
-  if (!token) return res.status(403).json({ msg: "No token provided" });
-  try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded;
-    next();
-  } catch (e) {
-    res.status(401).json({ msg: "Invalid token" });
-  }
-}
-
-// ================= STUDENT API =================
-app.get("/api/student", auth, (req, res) => {
-  if (req.user.role !== "student") return res.status(403).json({ msg: "Forbidden" });
-  const student = students.find((s) => s.regNo === req.user.regNo);
-  if (!student) return res.status(404).json({ msg: "Not found" });
-  res.json(student);
-});
-
-// ================= ADMIN API =================
-app.get("/api/admin/applications", auth, (req, res) => {
-  if (req.user.role !== "admin") return res.status(403).json({ msg: "Forbidden" });
-  res.json(students);
-});
-
-app.post("/api/admin/updateStatus", auth, (req, res) => {
-  if (req.user.role !== "admin") return res.status(403).json({ msg: "Forbidden" });
-  const { regNo, status } = req.body || {};
-  const student = students.find((s) => s.regNo === String(regNo));
-  if (!student) return res.status(400).json({ msg: "Student not found" });
-  student.status = status;
-  res.json({ msg: "Status updated", student });
-});
-
-// ================= FRONTEND (React served inline) =================
-app.get("/", (req, res) => {
-  res.send(`<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LSR Admissions Portal</title>
-  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
-  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
-  <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
-  <script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
-  <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
-  <style> body { background: #f7fafc; } </style>
-</head>
-<body>
-  <div id="root"></div>
-
-  <script type="text/babel">
-    const { useState, useEffect } = React;
-
-    function App() {
-      const [isAuth, setIsAuth] = useState(false);
-      const [role, setRole] = useState(null);
-      const [student, setStudent] = useState(null);
-      const [adminApps, setAdminApps] = useState([]);
-
-      useEffect(() => {
-        const token = localStorage.getItem("token");
-        const r = localStorage.getItem("role");
-        if (token && r) {
-          setIsAuth(true);
-          setRole(r);
-          if (r === "student") fetchStudent(token);
-          if (r === "admin") fetchAdmin(token);
-        }
-      }, []);
-
-      const fetchStudent = (token) => {
-        axios.get("/api/student", { headers: { Authorization: token } })
-          .then(res => setStudent(res.data))
-          .catch(() => alert("Failed to load student profile"));
-      };
-
-      const fetchAdmin = (token) => {
-        axios.get("/api/admin/applications", { headers: { Authorization: token } })
-          .then(res => setAdminApps(res.data))
-          .catch(() => alert("Failed to load applications"));
-      };
-
-      const handleLogin = (e) => {
-        e.preventDefault();
-        const form = e.target;
-        const regNo = form.regNo.value;
-        const password = form.password.value;
-        const role = form.role.value;
-        axios.post("/api/login", { regNo, password, role })
-          .then(res => {
-            localStorage.setItem("token", res.data.token);
-            localStorage.setItem("role", role);
-            setIsAuth(true);
-            setRole(role);
-            if (role === "student") fetchStudent(res.data.token);
-            if (role === "admin") fetchAdmin(res.data.token);
-          })
-          .catch(() => alert("Login failed"));
-      };
-
-      const logout = () => {
-        localStorage.clear();
-        setIsAuth(false);
-        setRole(null);
-        setStudent(null);
-        setAdminApps([]);
-      };
-
-      if (!isAuth) {
-        return (
-          <div className="flex h-screen items-center justify-center p-4">
-            <form onSubmit={handleLogin} className="bg-white p-6 rounded-2xl shadow w-full max-w-md">
-              <h2 className="text-2xl font-bold mb-6 text-center text-blue-700">LSR Admissions Login</h2>
-              <label className="block text-sm mb-1">Role</label>
-              <select name="role" className="w-full mb-4 p-2 border rounded">
-                <option value="student">Student</option>
-                <option value="admin">Admin</option>
-              </select>
-              <label className="block text-sm mb-1">{/* dynamic label handled by placeholder */}</label>
-              <input name="regNo" placeholder="Application No (student) / Username (admin)" className="w-full mb-4 p-2 border rounded" required />
-              <input name="password" type="password" placeholder="Password" className="w-full mb-6 p-2 border rounded" required />
-              <button className="w-full bg-blue-600 text-white py-2 rounded-xl hover:bg-blue-700">Login</button>
-              <p className="text-xs text-gray-500 mt-4">
-                Student demo: 253511135831 / Siddhi@07 • Admin demo: admin1 / adminpass
-              </p>
-            </form>
-          </div>
-        );
-      }
-
-      if (role === "student" && student) {
-        return (
-          <div className="p-6">
-            <div className="flex justify-between items-center mb-4">
-              <h1 className="text-2xl font-bold">Welcome, {student.name}</h1>
-              <button onClick={logout} className="bg-red-500 text-white px-4 py-2 rounded-xl">Logout</button>
-            </div>
-
-            <div className="grid gap-4 md:grid-cols-2">
-              <div className="bg-white p-6 rounded-2xl shadow">
-                <h2 className="text-xl font-semibold mb-3">Admission Details</h2>
-                <p><strong>Application No:</strong> {student.regNo}</p>
-                <p><strong>Program:</strong> {student.program}</p>
-                <p><strong>College:</strong> {student.college}</p>
-                <p><strong>Round:</strong> {student.round}</p>
-                <p><strong>Category:</strong> {student.allotmentCategory}</p>
-                <p><strong>Admission Status:</strong> {student.admissionStatus}</p>
-                <p><strong>Admin Decision:</strong> {student.status}</p>
-              </div>
-
-              <div className="bg-white p-6 rounded-2xl shadow">
-                <h2 className="text-xl font-semibold mb-3">Payment Details</h2>
-                <p><strong>Status:</strong> {student.payment.status}</p>
-                <p><strong>Date:</strong> {student.payment.date}</p>
-                <p><strong>Time:</strong> {student.payment.time}</p>
-                <p><strong>Mode:</strong> {student.payment.mode}</p>
-                <p><strong>Transaction ID:</strong> {student.payment.transactionId}</p>
-                <p><strong>Amount Paid:</strong> ₹{student.payment.amountPaid.toLocaleString()}</p>
-                <p><strong>Total Amount (6 Semesters):</strong> ₹{student.payment.totalAmount.toLocaleString()}</p>
-              </div>
-            </div>
-          </div>
-        );
-      }
-
-      if (role === "admin") {
-        return (
-          <div className="p-6">
-            <div className="flex justify-between items-center mb-4">
-              <h1 className="text-2xl font-bold">Admin Dashboard</h1>
-              <button onClick={logout} className="bg-red-500 text-white px-4 py-2 rounded-xl">Logout</button>
-            </div>
-
-            <div className="bg-white p-6 rounded-2xl shadow overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="bg-gray-100 text-left">
-                    <th className="p-2">Application No</th>
-                    <th className="p-2">Name</th>
-                    <th className="p-2">Program</th>
-                    <th className="p-2">College</th>
-                    <th className="p-2">Round</th>
-                    <th className="p-2">Category</th>
-                    <th className="p-2">Admission</th>
-                    <th className="p-2">Admin Status</th>
-                    <th className="p-2">Payment</th>
-                    <th className="p-2">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {adminApps.map((s) => (
-                    <tr key={s.regNo} className="border-t">
-                      <td className="p-2">{s.regNo}</td>
-                      <td className="p-2">{s.name}</td>
-                      <td className="p-2">{s.program}</td>
-                      <td className="p-2">{s.college}</td>
-                      <td className="p-2">{s.round}</td>
-                      <td className="p-2">{s.allotmentCategory}</td>
-                      <td className="p-2">{s.admissionStatus}</td>
-                      <td className="p-2">{s.status}</td>
-                      <td className="p-2">
-                        {s.payment.status} ({s.payment.mode})<br/>
-                        {s.payment.date} {s.payment.time}<br/>
-                        Txn: {s.payment.transactionId}<br/>
-                        ₹{s.payment.amountPaid.toLocaleString()} / ₹{s.payment.totalAmount.toLocaleString()}
-                      </td>
-                      <td className="p-2 space-x-2 whitespace-nowrap">
-                        <button onclick={() => updateStatus(s.regNo, 'Approved')} className="bg-green-600 text-white px-3 py-1 rounded">Approve</button>
-                        <button onclick={() => updateStatus(s.regNo, 'Rejected')} className="bg-red-600 text-white px-3 py-1 rounded">Reject</button>
-                        <button onclick={() => updateStatus(s.regNo, 'Pending')} className="bg-gray-600 text-white px-3 py-1 rounded">Reset</button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        );
-
-        function updateStatus(regNo, status) {
-          const token = localStorage.getItem('token');
-          axios.post('/api/admin/updateStatus', { regNo, status }, { headers: { Authorization: token }})
-            .then(() => {
-              // refresh
-              axios.get('/api/admin/applications', { headers: { Authorization: token }})
-                .then(res => setAdminApps(res.data));
-            })
-            .catch(() => alert('Failed to update status'));
-        }
-      }
-
-      return null;
+      amountPaid: 20400,
+      totalFee: 64200
     }
+  },
+  {
+    role: "admin",
+    appNo: "admin1",
+    password: "adminpass",
+    name: "Admin User"
+  }
+];
 
-    ReactDOM.render(<App />, document.getElementById('root'));
-  </script>
-</body>
-</html>`);
+// Serve login page
+app.get("/", (req, res) => {
+  res.send(`
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>DU CSAS - Lady Shri Ram College</title>
+      <script src="https://cdn.tailwindcss.com"></script>
+    </head>
+    <body class="bg-gray-100 flex items-center justify-center min-h-screen">
+      <div class="bg-white rounded-2xl shadow-lg w-full max-w-md p-8">
+        <div class="flex items-center justify-center mb-6">
+          <img src="https://upload.wikimedia.org/wikipedia/en/thumb/0/0d/University_of_Delhi.svg/1200px-University_of_Delhi.svg.png" 
+               alt="DU Logo" class="h-16 w-16 mr-3"/>
+          <div>
+            <h1 class="text-2xl font-bold text-indigo-900">University of Delhi</h1>
+            <p class="text-sm text-gray-600">Lady Shri Ram College for Women</p>
+          </div>
+        </div>
+        <h2 class="text-lg font-semibold text-center text-indigo-800 mb-4">CSAS Admission Portal</h2>
+        <form action="/login" method="POST" class="space-y-4">
+          <input type="text" name="appNo" placeholder="Application Number" required
+            class="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-indigo-500"/>
+          <input type="password" name="password" placeholder="Password" required
+            class="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-indigo-500"/>
+          <button type="submit"
+            class="w-full bg-indigo-700 hover:bg-indigo-800 text-white font-semibold py-2 px-4 rounded-lg">
+            Login
+          </button>
+        </form>
+        <p class="mt-6 text-center text-sm text-gray-500">
+          © 2025 Lady Shri Ram College for Women | University of Delhi
+        </p>
+      </div>
+    </body>
+    </html>
+  `);
 });
 
-// ================= START SERVER =================
-app.listen(5000, () => {
-  console.log("\n✅ Server running on http://localhost:5000");
-  console.log("Student login → 253511135831 / Siddhi@07");
-  console.log("Admin login   → admin1 / adminpass\n");
+// Handle login
+app.post("/login", (req, res) => {
+  const { appNo, password } = req.body;
+  const user = users.find(u => u.appNo === appNo && u.password === password);
+
+  if (!user) {
+    return res.send(`
+      <script>
+        alert("Invalid login credentials!");
+        window.location.href = "/";
+      </script>
+    `);
+  }
+
+  if (user.role === "student") {
+    res.send(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Student Dashboard - DU CSAS</title>
+        <script src="https://cdn.tailwindcss.com"></script>
+      </head>
+      <body class="bg-gray-100 min-h-screen">
+        <header class="bg-indigo-900 text-white p-4 flex items-center">
+          <img src="https://upload.wikimedia.org/wikipedia/en/thumb/0/0d/University_of_Delhi.svg/1200px-University_of_Delhi.svg.png"
+               class="h-10 w-10 mr-3"/>
+          <h1 class="text-xl font-bold">DU CSAS - Lady Shri Ram College</h1>
+        </header>
+        <main class="p-6">
+          <div class="bg-white p-6 rounded-2xl shadow-lg max-w-2xl mx-auto">
+            <h2 class="text-xl font-semibold text-indigo-800 mb-4">Welcome, ${user.name}</h2>
+            <p><b>Application No:</b> ${user.appNo}</p>
+            <p><b>Course:</b> ${user.course}</p>
+            <p><b>Admission Date:</b> ${user.admissionDate}</p>
+            <hr class="my-4"/>
+            <h3 class="text-lg font-semibold text-indigo-700 mb-2">Payment Details</h3>
+            <p><b>Status:</b> ${user.payment.status}</p>
+            <p><b>Date:</b> ${user.payment.date} at ${user.payment.time}</p>
+            <p><b>Mode:</b> ${user.payment.mode}</p>
+            <p><b>Transaction ID:</b> ${user.payment.transactionId}</p>
+            <p><b>Amount Paid:</b> ₹${user.payment.amountPaid}</p>
+            <p><b>Total Fee (6 semesters):</b> ₹${user.payment.totalFee}</p>
+            <a href="/download-pdf/${user.appNo}" 
+               class="mt-4 inline-block bg-indigo-700 hover:bg-indigo-800 text-white px-4 py-2 rounded-lg">
+              Download Admission Confirmation PDF
+            </a>
+          </div>
+        </main>
+      </body>
+      </html>
+    `);
+  } else if (user.role === "admin") {
+    res.send(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Admin Dashboard - DU CSAS</title>
+        <script src="https://cdn.tailwindcss.com"></script>
+      </head>
+      <body class="bg-gray-100 min-h-screen">
+        <header class="bg-indigo-900 text-white p-4 flex items-center">
+          <img src="https://upload.wikimedia.org/wikipedia/en/thumb/0/0d/University_of_Delhi.svg/1200px-University_of_Delhi.svg.png"
+               class="h-10 w-10 mr-3"/>
+          <h1 class="text-xl font-bold">Admin Panel - DU CSAS</h1>
+        </header>
+        <main class="p-6">
+          <div class="bg-white p-6 rounded-2xl shadow-lg max-w-3xl mx-auto">
+            <h2 class="text-xl font-semibold text-indigo-800 mb-4">Registered Students</h2>
+            <table class="w-full border text-sm">
+              <tr class="bg-indigo-100">
+                <th class="border px-3 py-2">App No</th>
+                <th class="border px-3 py-2">Name</th>
+                <th class="border px-3 py-2">Course</th>
+                <th class="border px-3 py-2">Admission Date</th>
+                <th class="border px-3 py-2">Payment Status</th>
+              </tr>
+              ${users.filter(u => u.role === "student").map(s => `
+                <tr>
+                  <td class="border px-3 py-2">${s.appNo}</td>
+                  <td class="border px-3 py-2">${s.name}</td>
+                  <td class="border px-3 py-2">${s.course}</td>
+                  <td class="border px-3 py-2">${s.admissionDate}</td>
+                  <td class="border px-3 py-2">${s.payment.status}</td>
+                </tr>
+              `).join("")}
+            </table>
+          </div>
+        </main>
+      </body>
+      </html>
+    `);
+  }
 });
+
+// PDF download route
+app.get("/download-pdf/:appNo", (req, res) => {
+  const student = users.find(u => u.appNo === req.params.appNo && u.role === "student");
+  if (!student) return res.status(404).send("Student not found");
+
+  const doc = new PDFDocument();
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", "attachment; filename=admission_confirmation.pdf");
+  doc.pipe(res);
+
+  doc.image("https://upload.wikimedia.org/wikipedia/en/thumb/0/0d/University_of_Delhi.svg/1200px-University_of_Delhi.svg.png", 50, 20, { width: 60 });
+  doc.fontSize(18).text("University of Delhi", 120, 30);
+  doc.fontSize(14).text("Lady Shri Ram College for Women", 120, 55);
+
+  doc.moveDown();
+  doc.fontSize(16).text("Admission Confirmation", { align: "center" });
+  doc.moveDown();
+
+  doc.fontSize(12).text(`Name: ${student.name}`);
+  doc.text(`Application No: ${student.appNo}`);
+  doc.text(`Course: ${student.course}`);
+  doc.text(`Admission Date: ${student.admissionDate}`);
+  doc.moveDown();
+
+  doc.fontSize(14).text("Payment Details");
+  doc.fontSize(12).text(`Status: ${student.payment.status}`);
+  doc.text(`Date: ${student.payment.date} at ${student.payment.time}`);
+  doc.text(`Mode: ${student.payment.mode}`);
+  doc.text(`Transaction ID: ${student.payment.transactionId}`);
+  doc.text(`Amount Paid: ₹${student.payment.amountPaid}`);
+  doc.text(`Total Fee (6 semesters): ₹${student.payment.totalFee}`);
+
+  doc.end();
+});
+
+app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
